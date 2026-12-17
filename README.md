@@ -9,6 +9,17 @@ It follows the same sequencing structure as `awake-passersby`, but uses the **As
 
 ---
 
+## Live 1.1
+
+Update the main Lua script and the files in `lib/` together. Keep your installed Ash engine and saved presets. New patches default to **Legato** glide.
+
+- **TouchOSC and grid** · The current pattern appears on load and after preset changes, even with the transport stopped. The playhead follows sequencer steps independently of the norns display timer. If a tablet reconnects with a blank grid, run `awake_grid_resync()` once in Maiden’s Lua console.
+- **External MIDI clock** · Choose the input under **midi in device**. Start resets the pattern to step one. Continue advances from the stopped position. The measured tempo sets note length and synced delay time.
+- **MIDI burst guard** · Enabled by default. Once tempo is measured, a step arriving less than 35% of a normal step after the previous one advances the pattern without a new attack. Switch it off to play every step.
+- **Preset recall** · **preset PC channel** defaults to **5**. Select **All** to accept Program Change on every channel as in earlier versions. PC 0–15 recall presets 01–16. Repeated recalls of the same program within 250 ms are ignored.
+
+---
+
 ## Overview
 
 Awake uses **two overlapping sequencers**:
@@ -49,7 +60,7 @@ norns/dust/code/ashsynth/         ← Ash engine (required)
 - **Parameters**: `lib/ash_engine.lua` — same Ash parameter set as ashsynth
 - **Differences from ashsynth**
   - No awake halfsecond (softcut) delay loop — direct engine output
-  - `noteOff` → `noteOn` each step to retrigger ADSR (sequencer behavior)
+  - Untied notes retrigger the envelope with a 3 ms gap between `noteOff` and `noteOn`.
   - **TIE** support for legato / glide between steps
   - SOUND mode shortcuts: cutoff, reso, drive, reverb, delay, fdbk
 
@@ -115,10 +126,7 @@ On an 8-row grid, use K2 to switch between one / two.
 
 ## TIE (legato)
 
-Awake retriggers every step (`noteOff` → `noteOn`), so every note is the same length and **legato glide does not work on its own**.  
-**TIE** connects one step into the next: the gate stays open, the envelope is not retriggered, and glide can slide pitch across steps.
-
-**Default Glide Mode is Legato** — glide applies on TIE-connected steps. Raise the **glide** amount in params or SOUND mode.
+**TIE** connects a note to the next step. The gate stays open and the envelope continues. Set **Glide Mode** to **Legato** and raise **glide** in params to hear pitch slides on tied notes.
 
 ### How to toggle
 
@@ -130,14 +138,7 @@ Works on **top** or **bottom** layer. On a 16-row grid, use the upper half for t
 
 ### What TIE does
 
-A TIE on step **N** means: *when the sequencer reaches step N+1, do not cut the note first*.
-
-| Layer | Effect |
-|-------|--------|
-| **Top TIE** | Melody degree carries into the next step |
-| **Bottom TIE** | Pitch offset carries into the next step (works even if bottom goes to `0`) |
-
-Either layer can trigger legato. Sound still only plays when the **top layer has a note**.
+A tie on either layer connects the current note to the next top-layer note. A bottom-layer tie requires a nonzero offset on the current step. The next pitch uses the new values from both layers, including a bottom offset of zero. A rest in the top layer ends the tie. A tied note at the same pitch holds the existing MIDI note.
 
 ### Visual feedback
 
@@ -192,7 +193,7 @@ TIE state is saved with norns params / presets on your device.
 
 params **output**: audio / midi / audio + midi / crow, etc.
 
-MIDI Program Change (PC 0–15) can recall saved presets on your norns (`dust/data/awake-ashsynth/`).
+Save presets under `dust/data/awake-ashsynth/` on your norns. See [Live 1.1](#live-11) for Program Change settings.
 
 ---
 
@@ -204,7 +205,7 @@ MIDI Program Change (PC 0–15) can recall saved presets on your norns (`dust/da
 | Delay | halfsecond softcut | Engine delay only |
 | SOUND shortcuts | filter, resonance, lfo rate, lfo depth, delay, delay fb | cutoff, reso, drive, reverb, delay, fdbk |
 | TIE / legato | No | **Yes** |
-| Sequencer / UI / grid | Same | Same |
+| Pattern editing | Two layers | Two layers with per-step ties |
 
 ---
 

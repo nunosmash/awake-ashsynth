@@ -30,6 +30,7 @@
 -- *toggle
 -- E2/E3 changes
 
+-- Awake TouchOSC Live 1.1 | update LEDs only on pattern or position changes
 engine.name = "Ash"
 local Ash = include "lib/ash_engine"
 
@@ -40,10 +41,38 @@ options.OUTPUT = {"audio", "midi", "audio + midi", "crow out 1+2", "crow ii JF",
 options.STEP_LENGTH_NAMES = {"1 bar", "1/2", "1/3", "1/4", "1/6", "1/8", "1/12", "1/16", "1/24", "1/32", "1/48", "1/64"}
 options.STEP_LENGTH_DIVIDERS = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64}
 
-local grid = util.file_exists(_path.code.."toga") and include "toga/lib/togagrid" or grid
-local arc = util.file_exists(_path.code.."toga") and include "toga/lib/togaarc" or arc
+local use_toga_grid = util.file_exists(_path.code.."toga")
+local grid = use_toga_grid and include "toga/lib/togagrid" or grid
+local arc = use_toga_grid and include "toga/lib/togaarc" or arc
 
 local g = grid.connect()
+local grid_dirty = true
+
+-- Group parameter actions from a single preset or edit into one grid frame.
+-- The screen timer also catches edits from PARAMS and crow while stopped.
+local function flush_grid()
+  if grid_dirty then gridredraw() end
+end
+
+local function grid_refresh(force)
+  if not g or not g.refresh then return end
+  pcall(function()
+    if force and use_toga_grid then
+      g:refresh(true)
+    else
+      g:refresh()
+    end
+  end)
+end
+
+local function grid_clear()
+  if not g then return end
+  pcall(function()
+    g:all(0)
+    grid_refresh(true)
+    g.key = nil
+  end)
+end
 
 local alt = false
 
@@ -66,45 +95,45 @@ local two = {
   tie = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
 }
 
-function add_pattern_params() 
+function add_pattern_params()
   params:add_separator()
-  
-  params:add{type = "number", id = "one_length", name = "<one> length]", min=1, max=16, 
+
+  params:add{type = "number", id = "one_length", name = "<one> length]", min=1, max=16,
     default = one.length,
     action=function(x) one.length = x end }
 
-  params:add{type = "number", id = "one_start", name = "<one> start]", min=1, max=16, 
+  params:add{type = "number", id = "one_start", name = "<one> start]", min=1, max=16,
     default=one.start,
     action=function(x) one.start = x end }
-  
+
   for i=1,16 do
-    params:add{type = "number", id= ("one_data_"..i), name = ("<one> data "..i), min=0, max=8, 
+    params:add{type = "number", id= ("one_data_"..i), name = ("<one> data "..i), min=0, max=8,
       default = one.data[i],
-      action=function(x)one.data[i] = x end }
+      action=function(x)one.data[i] = x; grid_dirty = true end }
     params:add{type = "number", id= ("one_tie_"..i), name = ("<one> tie "..i), min=0, max=1,
       default = one.tie[i],
-      action=function(x) one.tie[i] = x end }
+      action=function(x) one.tie[i] = x; grid_dirty = true end }
   end
-  
+
   params:add_separator()
-  
-  params:add{type = "number", id = "two_length", name = "<two> length]",  min=1, max=16, 
+
+  params:add{type = "number", id = "two_length", name = "<two> length]",  min=1, max=16,
     default = two.length,
     action=function(x)two.length = x end}
-  
-  params:add{type = "number", id = "two_start", name = "<two> start]",  min=1, max=16, 
+
+  params:add{type = "number", id = "two_start", name = "<two> start]",  min=1, max=16,
     default = two.start,
     action=function(x)two.start = x end }
-  
+
   for i=1,16 do
-    params:add{type = "number", id= "two_data_"..i, name = "<two> data "..i,  min=0, max=8, 
+    params:add{type = "number", id= "two_data_"..i, name = "<two> data "..i,  min=0, max=8,
       default = two.data[i],
-      action=function(x) two.data[i] = x end }
+      action=function(x) two.data[i] = x; grid_dirty = true end }
     params:add{type = "number", id= "two_tie_"..i, name = "<two> tie "..i, min=0, max=1,
       default = two.tie[i],
-      action=function(x) two.tie[i] = x end }
+      action=function(x) two.tie[i] = x; grid_dirty = true end }
   end
-  
+
   params:add_separator()
 end
 
@@ -120,28 +149,11 @@ local function toggle_loop_tie(which, step)
   set_loop_tie(which, step, 1 - params:get(which.."_tie_"..step))
 end
 
-local function loop_prev_pos(loop, pos)
-  local p = pos - 1
-  if p < 1 then p = loop.length end
-  return p
-end
-
-local function loop_has_tie(which, step)
-  return params:get(which.."_tie_"..step) == 1
-end
-
--- Awake: pitch = one + two; upper gates sound. Lower "0" is still a valid offset step.
-local function step_is_legato_any()
-  if one.data[one.pos] <= 0 then return false end
-  local prev_one = loop_prev_pos(one, one.pos)
-  if one.data[prev_one] <= 0 then return false end
-
-  if loop_has_tie("one", prev_one) then return true end
-
-  local prev_two = loop_prev_pos(two, two.pos)
-  if two.data[prev_two] > 0 and loop_has_tie("two", prev_two) then return true end
-
-  return false
+-- A tie belongs to the note that is leaving this step.
+local function ties_forward()
+  if one.data[one.pos % one.length + 1] <= 0 then return false end
+  return one.tie[one.pos] == 1 or
+    (two.data[two.pos] > 0 and two.tie[two.pos] == 1)
 end
 
 local function grid_pitch_row(data)
@@ -155,7 +167,8 @@ local midi_out_channel
 
 local scale_names = {}
 local notes = {}
-local active_notes = {}
+local midi_note, midi_port, midi_channel_held
+local engine_held, tie_open = false, false
 
 local edit_ch = 1
 local edit_pos = 1
@@ -199,74 +212,134 @@ local function cc_to_param(cc)
   end
 end
 
-local function set_cc_value(param_id, val)
-  local idx = params.lookup and params.lookup[param_id]
-  if idx then
-    local p = params:lookup_param(idx)
-    if p and p.t == 3 and p.options then
-      params:set(param_id, util.clamp(util.round(val * #p.options - 0.001) + 1, 1, #p.options))
-      return
-    end
+local function set_cc_value(id, val)
+  if not params.lookup[id] then return end
+  local p = params:lookup_param(id)
+  if p.controlspec then
+    -- Use the synth's own control curve, including exponential cutoffs.
+    params:set_raw(id, val)
+  elseif p.options then
+    params:set(id, 1 + math.floor(val * (#p.options-1) + 0.5))
+  else
+    local range, hi = params:get_range(id)
+    local lo = range
+    if type(range) == "table" then lo, hi = range[1], range[2] end
+    if lo and hi then params:set(id, util.linlin(0, 1, lo, hi, val)) end
   end
-  local ok, a, b = pcall(function() return params:get_range(param_id) end)
-  if ok and a and b then params:set(param_id, util.linlin(0, 1, a, b, val)) end
 end
 
 local BeatClock = include 'lib/beatclock-crow'
 local clk = BeatClock.new()
 local clk_midi = midi.connect()
-local delay_sync_clock_id = nil
+local last_delay
+local last_step_time
+local last_pc, last_pc_time
+local preset_loading = false
+local measured_bpm, window_start, tick_count, warmup
+local function reset_tempo()
+  measured_bpm, window_start, tick_count, warmup = nil, nil, 0, 6
+  last_step_time = nil
+end
+reset_tempo()
 
-local PRESET_DIR = "awake-ashsynth"
-local PRESET_PREFIX = "awake-ashsynth-"
-
-local function clk_midi_event(data)
-  clk:process_midi(data)
-
-  local msg = midi.to_msg(data)
-  if msg.type == "cc" then
-    local ch = params:get("midi_channel")
-    if ch == 1 or (ch > 1 and msg.ch == ch - 1) then
-      local pid = cc_to_param(msg.cc)
-      if pid then set_cc_value(pid, msg.val / 127) end
-    end
-    return
-  end
-
-  local status = data[1]
-
-  if status >= 0xC0 and status <= 0xCF then
-    local program_number = data[2]
-    local midi_channel = (status - 0xC0) + 1
-    local file_num = program_number + 1
-
-    if file_num >= 1 and file_num <= 16 then
-      local preset_filename = PRESET_PREFIX .. string.format("%02d", file_num) .. ".pset"
-      local preset_path = _path.data .. PRESET_DIR .. "/" .. preset_filename
-
-      print("Checking for preset file: "..preset_path)
-
-      if util.file_exists(preset_path) then
-        print("MIDI PC "..program_number.." (Channel "..midi_channel..") received. Loading preset: "..preset_filename)
-        params:read(preset_path)
-        params:bang()
-        Ash.push_engine_state()
-        build_scale()
-        apply_delay_from_bpm()
-        if redraw then redraw() end
-      else
-        print("MIDI PC "..program_number.." (Channel "..midi_channel..") received. Preset file not found: "..preset_filename)
-        print("Expected path: ".._path.data .. PRESET_DIR .."/")
-      end
+-- Only the selected MIDI input drives step timing. Estimate its tempo over
+-- a quarter note; ignore the first six intervals after Start/Continue.
+local function sample_tick()
+  if warmup > 0 then warmup = warmup - 1; return end
+  if not window_start then window_start = util.time(); return end
+  tick_count = tick_count + 1
+  if tick_count < 24 then return end
+  local now = util.time()
+  local dt = now - window_start
+  window_start, tick_count = now, 0
+  if dt >= 0.125 and dt <= 3 then
+    local bpm = 60 / dt
+    if not measured_bpm or math.abs(bpm-measured_bpm) > 0.5 then
+      measured_bpm = math.floor(bpm*10+0.5)/10
     end
   end
 end
 
-clk_midi.event = clk_midi_event
+local function current_bpm()
+  if clk.externalmidi then
+    if measured_bpm then return measured_bpm end
+    if clock.get_tempo and params:get("clock_source") == 2 then
+      local bpm = clock.get_tempo()
+      if bpm and bpm >= 20 and bpm <= 480 then return bpm end
+    end
+  end
+  return math.max(1, clk.bpm)
+end
+
+local PRESET_DIR = "awake-ashsynth"
+local PRESET_PREFIX = "awake-ashsynth-"
+
+local stop, load_preset_file
+local function clk_midi_event(data)
+  local status = data[1]
+  if not status then return end
+  if status >= 0xF8 then
+    if not clk.externalmidi then return end
+    if status == 0xFA or status == 0xFB then
+      stop()
+      reset_tempo()
+      if status == 0xFA then
+        one.pos, two.pos = 0, 0
+        grid_dirty = true
+      end
+    elseif status == 0xF8 then
+      sample_tick()
+    end
+    local device = clk_midi.device
+    clk:process_midi(data, device and device.id)
+    return
+  end
+  if status >= 0xC0 and status <= 0xCF then
+    local ch, pc = params:get("pc_channel"), data[2]
+    if not pc or pc > 15 or (ch ~= 1 and ch ~= status - 0xC0 + 2) then return end
+    local now = util.time()
+    if pc == last_pc and now - last_pc_time < 0.25 then return end
+    if load_preset_file(pc+1) then last_pc, last_pc_time = pc, now end
+  elseif status >= 0xB0 and status <= 0xBF then
+    local msg = midi.to_msg(data)
+    local ch = params:get("midi_channel")
+    if ch == 1 or msg.ch == ch-1 then
+      local pid = cc_to_param(msg.cc)
+      if pid then set_cc_value(pid, msg.val / 127) end
+    end
+  end
+end
 
 local SCREEN_FRAMERATE = 15
 local screen_refresh_metro
 local notes_off_metro = metro.init()
+local engine_on_metro = metro.init()
+local pending_freq, gate_due, off_due
+-- EnvGen.kr(ADSR) retriggers only if gate stays 0 for ≥1 control block (~1.3ms).
+-- The one-shot gate timer is independent of transport.
+local GATE_RETRIG_SEC = 0.003
+
+local function cancel_pending_note_on()
+  pending_freq, gate_due = nil, nil
+  engine_on_metro:stop()
+end
+
+local function step_duration()
+  return 60 / current_bpm() / clk.steps_per_beat
+end
+
+local function cancel_note_off()
+  notes_off_metro:stop()
+  off_due = nil
+end
+
+local function schedule_note_off(hold)
+  local length = params:get("note_length")
+  if hold or length >= 4 then return end
+  local seconds = math.max(step_duration() * length / 4, GATE_RETRIG_SEC + 0.002)
+  off_due = util.time() + seconds
+  notes_off_metro:start(seconds, 1)
+end
 
 function build_scale()
   notes = MusicUtil.generate_scale_of_length(params:get("root_note"), params:get("scale_mode"), 16)
@@ -276,22 +349,27 @@ function build_scale()
   end
 end
 
-local function release_notes(legato)
-  if not legato then
-    if params:get("output") == 1 or params:get("output") == 3 then
-      if engine and engine.noteOff then engine.noteOff(1) end
-    end
-    if (params:get("output") == 2 or params:get("output") == 3) then
-      for _, a in pairs(active_notes) do
-        midi_out_device:note_off(a, nil, midi_out_channel)
-      end
-    end
-    active_notes = {}
+local function midi_release()
+  if midi_note then
+    midi_port:note_off(midi_note, nil, midi_channel_held)
+    midi_note, midi_port, midi_channel_held = nil, nil, nil
   end
 end
 
 local function all_notes_off()
-  release_notes(false)
+  cancel_pending_note_on()
+  cancel_note_off()
+  if engine_held and engine and engine.noteOff then engine.noteOff(1) end
+  engine_held, tie_open = false, false
+  midi_release()
+end
+
+local function midi_play(note)
+  if midi_note == note and midi_out_device == midi_port and midi_out_channel == midi_channel_held then return end
+  midi_out_device:note_on(note, 96, midi_out_channel)
+  -- For a legato pitch change release the previous key after the new one.
+  midi_release()
+  midi_note, midi_port, midi_channel_held = note, midi_out_device, midi_out_channel
 end
 
 local function apply_glide_for_step(legato)
@@ -311,15 +389,26 @@ end
 
 local function engine_note_on(freq, legato)
   apply_glide_for_step(legato)
-  engine.noteOn(1, freq, NOTE_VEL)
+  if not engine or not engine.noteOn then return end
+  cancel_pending_note_on()
+  if legato then
+    engine.noteOn(1, freq, NOTE_VEL)
+    engine_held = true
+    return
+  end
+  -- same-tick noteOff+noteOn collapses to gate=1; delay so each step gets a new envelope
+  pending_freq, gate_due = freq, util.time()+GATE_RETRIG_SEC
+  engine_on_metro:start(GATE_RETRIG_SEC, 1)
 end
 
 local function apply_delay_from_bpm()
-  if not engine or not engine.delayTime then return end
-  if params:get("delay_sync") ~= 2 then return end
+  if not engine or not engine.delayTime or params:get("delay_sync") ~= 2 then return end
   local beats = Ash.delay_division_beats(params:get("delay_division"))
-  local beat_sec = 60 / math.max(20, clk.bpm)
-  engine.delayTime(util.clamp(beat_sec * beats, 0.01, 2))
+  local seconds = util.clamp(60 * beats / math.max(20, current_bpm()), 0.01, 2)
+  if seconds ~= last_delay then
+    engine.delayTime(seconds)
+    last_delay = seconds
+  end
 end
 
 local function morph(loop, which)
@@ -341,61 +430,62 @@ local function random()
   end
 end
 
-local function step()
+local function advance_loop_pos()
   one.pos = one.pos + 1
   if one.pos > one.length then one.pos = 1 end
   two.pos = two.pos + 1
   if two.pos > two.length then two.pos = 1 end
-
-  local legato = step_is_legato_any()
-  release_notes(legato)
-
-  if one.data[one.pos] > 0 then
-    local note_num = notes[one.data[one.pos]+two.data[two.pos]]
-    local freq = MusicUtil.note_num_to_freq(note_num)
-    if math.random(100) <= params:get("probability") then
-      if params:get("output") == 1 or params:get("output") == 3 then
-        engine_note_on(freq, legato)
-      elseif params:get("output") == 4 then
-        crow.output[1].volts = (note_num-60)/12
-        crow.output[2]()
-      elseif params:get("output") == 5 then
-        crow.ii.jf.play_note((note_num-60)/12,5)
-      elseif params:get("output") == 6 then
-        crow.output[1].volts = (note_num-60)/12
-        crow.output[2]()
-        crow.ii.jf.play_note((note_num-60)/12,5)
-      end
-      
-      if (params:get("output") == 2 or params:get("output") == 3) then
-        midi_out_device:note_on(note_num, 96, midi_out_channel)
-        table.insert(active_notes, note_num)
-
-        if params:get("note_length") < 4 and not legato then
-          notes_off_metro:start((60 / clk.bpm / clk.steps_per_beat / 4) * params:get("note_length"), 1)
-        end
-      end
-    end
-  else
-    release_notes(false)
-  end
-
-  if params:get("crow_clock_out") == 2 then crow.output[4]() end
-
-  if g then
-    gridredraw()
-  end
-  redraw()
-
 end
 
-local function stop()
+local function step()
+  advance_loop_pos()
+  grid_dirty = true
+  -- Under an actual backlog advance the pattern without machine-gunning
+  -- attacks. The first short interval after a normal Live start is allowed.
+  if clk.externalmidi then
+    local now = util.time()
+    local gap = last_step_time and now-last_step_time
+    last_step_time = now
+    if gap and measured_bpm and params:get("burst_guard") == 2
+        and gap >= 0 and gap < step_duration()*0.35 then
+      tie_open = false
+      return
+    end
+  end
+
+  local play = one.data[one.pos] > 0 and math.random(100) <= params:get("probability")
+  local legato = play and tie_open and (engine_held or midi_note ~= nil)
+  if not legato then all_notes_off() else cancel_note_off() end
+  if play then
+    local note = notes[one.data[one.pos]+two.data[two.pos]]
+    local output = params:get("output")
+    if output == 1 or output == 3 then
+      engine_note_on(MusicUtil.note_num_to_freq(note), legato and engine_held)
+    end
+    if output == 2 or output == 3 then midi_play(note) end
+    if output == 4 or output == 6 then
+      crow.output[1].volts = (note-60)/12
+      crow.output[2]()
+    end
+    if output == 5 or output == 6 then crow.ii.jf.play_note((note-60)/12,5) end
+    if output <= 3 then
+      tie_open = ties_forward()
+      schedule_note_off(tie_open)
+    end
+  end
+  if params:get("crow_clock_out") == 2 then crow.output[4]() end
+  -- Keep OSC behind the pending 3 ms envelope retrigger.
+  if not gate_due then flush_grid() end
+end
+
+stop = function()
   all_notes_off()
+  last_step_time = nil
   if engine and engine.noteOffAll then engine.noteOffAll() end
 end
 
 local function crow_init()
-  
+
   local crow_tap = 0
   local crow_deltatap = 1
 
@@ -421,11 +511,11 @@ local function crow_init()
       step()
     end
   end
-  
+
   if params:get("output") == 4 then
     crow.output[2].action = "{to(5,0),to(0,0.25)}"
   end
-  
+
 end
 
 norns.crow.add = function()
@@ -433,18 +523,31 @@ norns.crow.add = function()
   crow_init()
 end
 
-function load_preset(num)
-  local preset_path = _path.data .. PRESET_DIR .. "/" .. PRESET_PREFIX .. string.format("%02d", num) .. ".pset"
-  if util.file_exists(preset_path) then
-    params:read(preset_path)
+load_preset_file = function(num)
+  local path = _path.data .. PRESET_DIR .. "/" .. PRESET_PREFIX .. string.format("%02d", num) .. ".pset"
+  if not util.file_exists(path) then return false end
+  all_notes_off()
+  last_delay = nil
+  preset_loading = true
+  local ok, err = pcall(function()
+    -- Older presets predate ties. Clear only missing tie values.
+    for i=1,16 do
+      params:set("one_tie_"..i, 0, true)
+      params:set("two_tie_"..i, 0, true)
+    end
+    params:read(path, true)
     params:bang()
-    Ash.push_engine_state()
     build_scale()
     apply_delay_from_bpm()
-    print("불러온 프리셋: "..PRESET_PREFIX..string.format("%02d", num))
-  else
-    print("프리셋 없음: " .. preset_path)
-  end
+  end)
+  preset_loading = false
+  if not ok then print("Ash preset error", err); return false end
+  gridredraw()
+  return true
+end
+
+function load_preset(num)
+  return load_preset_file(num)
 end
 
 local function update_delay_actions()
@@ -455,6 +558,7 @@ local function update_delay_actions()
     if params:get("delay_sync") == 1 then Ash.apply_delay_time() else apply_delay_from_bpm() end
   end)
   params:set_action("delay_sync", function()
+    last_delay = nil
     if params:get("delay_sync") == 1 then Ash.apply_delay_time() else apply_delay_from_bpm() end
   end)
 end
@@ -463,36 +567,61 @@ function init()
   for i = 1, #MusicUtil.SCALES do
     table.insert(scale_names, string.lower(MusicUtil.SCALES[i].name))
   end
-  
+
   midi_out_device = midi.connect(1)
-  
+
   clk.on_step = step
   clk.on_stop = stop
   clk.on_select_internal = function()
+    all_notes_off()
+    reset_tempo()
     clk:start()
     params:set("crow_clock_input",1)
   end
   clk.on_select_midi = function()
-    one.pos = 0
-    two.pos = 0
+    all_notes_off()
+    reset_tempo()
+    one.pos, two.pos = 0, 0
+    grid_dirty = true
     params:set("crow_clock_input",1)
   end
   clk.on_select_crow = function()
+    all_notes_off()
+    reset_tempo()
     params:set("crow_clock_input",2)
   end
   clk:add_clock_params()
+  params:set_action("clock", function(v)
+    if preset_loading and ((v == 2 and clk.externalmidi) or (v == 3 and clk.externalcrow)
+        or (v == 1 and not clk.externalmidi and not clk.externalcrow)) then return end
+    clk:clock_source_change(v)
+  end)
   params:set("bpm", 91)
   params:set_action("bpm", function(v)
     clk:bpm_change(v)
     apply_delay_from_bpm()
   end)
-  
+
   params:add{type = "trigger", id = "clear_crow", name = "reset/clear crow [K3]", action = function()
     norns.crow.init()
   end}
-  
-  notes_off_metro.event = all_notes_off
-  
+
+  -- A stopped metro may still have an old callback in the event queue.
+  notes_off_metro.event = function()
+    if off_due and util.time()+0.0001 >= off_due then all_notes_off() end
+  end
+  engine_on_metro.event = function()
+    if not gate_due or util.time()+0.0001 < gate_due then return end
+    local f = pending_freq
+    pending_freq, gate_due = nil, nil
+    if off_due and util.time() >= off_due then all_notes_off(); return end
+    if f and engine and engine.noteOn then
+      engine.noteOn(1, f, NOTE_VEL)
+      engine_held = true
+    end
+    flush_grid()
+  end
+
   params:add{type = "option", id = "output", name = "output",
     options = options.OUTPUT,
     action = function(value)
@@ -508,7 +637,10 @@ function init()
     end}
   params:add{type = "number", id = "midi_out_device", name = "midi out device",
     min = 1, max = 4, default = 1,
-    action = function(value) midi_out_device = midi.connect(value) end}
+    action = function(value)
+      midi_release()
+      midi_out_device = midi.connect(value)
+    end}
   params:add{type = "number", id = "midi_out_channel", name = "midi out channel",
     min = 1, max = 16, default = 1,
     action = function(value)
@@ -526,6 +658,10 @@ function init()
   for i = 1, 16 do table.insert(midi_channels, i) end
   params:add{type = "option", id = "midi_channel", name = "midi in channel",
     options = midi_channels, default = 1}
+  params:add{type = "option", id = "pc_channel", name = "preset PC channel",
+    options = midi_channels, default = 6}
+  params:add{type = "option", id = "burst_guard", name = "MIDI burst guard",
+    options = {"off","on"}, default = 2}
   params:add_separator("midi cc assign")
   for i = 1, 4 do
     params:add{type = "number", id = "cc_num_" .. i, name = "CC #" .. i, min = 0, max = 127, default = 10 + i}
@@ -533,7 +669,7 @@ function init()
       options = assign_cc_options, default = 1}
   end
   params:add_separator()
-  
+
   params:add{type = "option", id = "step_length", name = "step length", options = options.STEP_LENGTH_NAMES, default = 8,
     action = function(value)
       clk.ticks_per_step = 96 / options.STEP_LENGTH_DIVIDERS[value]
@@ -544,7 +680,7 @@ function init()
   params:add{type = "option", id = "note_length", name = "note length",
     options = {"25%", "50%", "75%", "100%"},
     default = 4}
-  
+
   params:add{type = "option", id = "scale_mode", name = "scale mode",
     options = scale_names, default = 5,
     action = function() build_scale() end}
@@ -560,7 +696,8 @@ function init()
 
   crow_init()
 
-  clk:start()
+  -- Allow a script loaded mid-song to follow an already running F8 stream.
+  clk.playing = true
 
   -- ashsynth: engine direct out only (no awake halfsecond softcut loop)
   audio.level_eng_cut(0)
@@ -571,10 +708,15 @@ function init()
   add_pattern_params()
   params:default()
   build_scale()
+  clk_midi.event = clk_midi_event
 
   screen_refresh_metro = metro.init()
   screen_refresh_metro.time = 1 / SCREEN_FRAMERATE
-  screen_refresh_metro.event = function() redraw() end
+  screen_refresh_metro.event = function()
+    apply_delay_from_bpm()
+    redraw()
+    if not gate_due then flush_grid() end
+  end
   screen_refresh_metro:start()
 
   clock.run(function()
@@ -583,16 +725,11 @@ function init()
       clock.sleep(0.1)
     end
     Ash.push_engine_state()
+    last_delay = nil
     apply_delay_from_bpm()
   end)
 
-  delay_sync_clock_id = clock.run(function()
-    while true do
-      clock.sleep(60 / math.max(20, clk.bpm) / 4)
-      apply_delay_from_bpm()
-    end
-  end)
-
+  gridredraw()
   redraw()
 end
 
@@ -646,12 +783,14 @@ local function grid_draw_channel(loop, y_offset)
   end
   if loop.pos > 0 and loop.data[loop.pos] > 0 then
     g:led(loop.pos, grid_pitch_row(loop.data[loop.pos]) + y_offset, 15)
-  else
+  elseif loop.pos > 0 then
     g:led(loop.pos, 1 + y_offset, 3)
   end
 end
 
-function gridredraw()
+function gridredraw(force)
+  grid_dirty = false
+  if not g or not g.rows then return end
   local grid_h = g.rows
   g:all(0)
   if edit_ch == 1 or grid_h == 16 then
@@ -660,8 +799,15 @@ function gridredraw()
   if edit_ch == 2 or grid_h == 16 then
     grid_draw_channel(two, grid_h == 16 and 8 or 0)
   end
-  g:refresh()
+  grid_refresh(force == true)
 end
+
+-- Optional full re-sync after reconnecting a tablet at the same IP.
+function awake_grid_resync()
+  gridredraw(true)
+end
+
+ash_grid_resync = awake_grid_resync
 
 function enc(n, delta)
   if n==1 then
@@ -708,6 +854,7 @@ function enc(n, delta)
       end
     end
   end
+  flush_grid()
   redraw()
 end
 
@@ -718,6 +865,7 @@ function key(n,z)
   elseif mode == 1 then --step
     if n==2 and z==1 then
       if not alt==true then
+        grid_dirty = true
         if edit_ch == 1 then
           edit_ch = 2
           if edit_pos > two.length then edit_pos = two.length end
@@ -741,17 +889,19 @@ function key(n,z)
         if edit_ch == 1 then morph(one, "one") else morph(two, "two") end
       else
         random()
-        gridredraw()
       end
     end
   elseif mode == 2 then --loop
     if n==2 and z==1 then
+      all_notes_off()
       one.pos = 0
       two.pos = 0
+      grid_dirty = true
       if alt==true then clk:reset() end
     elseif n==3 and z==1 then
       one.pos = math.floor(math.random()*one.length)
       two.pos = math.floor(math.random()*two.length)
+      grid_dirty = true
     end
   elseif mode == 3 then --sound
     if n==2 and z==1 then
@@ -765,6 +915,7 @@ function key(n,z)
     end
   end
 
+  flush_grid()
   redraw()
 end
 
@@ -858,7 +1009,7 @@ function redraw()
     screen.text(alt==false and "bpm" or "div")
     screen.level(15)
     screen.move(0,40)
-    screen.text(alt==false and params:get("bpm") or params:string("step_length")) 
+    screen.text(alt==false and math.floor(current_bpm()+0.5) or params:string("step_length"))
     screen.level(1)
     screen.move(0,50)
     screen.text(alt==false and "root" or "scale")
@@ -872,14 +1023,12 @@ function redraw()
 end
 
 function cleanup()
+  if clk_midi then clk_midi.event = nil end
   clk:stop()
-  if delay_sync_clock_id then
-    clock.cancel(delay_sync_clock_id)
-    delay_sync_clock_id = nil
-  end
   if screen_refresh_metro then
     screen_refresh_metro:stop()
     screen_refresh_metro = nil
   end
+  grid_clear()
   if engine and engine.noteKillAll then engine.noteKillAll() end
 end

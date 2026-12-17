@@ -36,7 +36,7 @@ end
 
 function BeatClockCrow:start(dev_id)
   self.playing = true
-  if not self.externalmidi then
+  if not self.externalmidi and not self.externalcrow then
     self.metro:start()
   end
   self.current_ticks = self.ticks_per_step - 1
@@ -73,7 +73,8 @@ end
 
 function BeatClockCrow:tick(dev_id)
   self.current_ticks = (self.current_ticks + 1) % self.ticks_per_step
-  if self.playing and self.current_ticks == 0 then
+  -- Fractional divisions (1/64) alternate between adjacent 24-PPQN ticks.
+  if self.playing and self.current_ticks < 1 then
     self:advance_step()
   end
   
@@ -107,9 +108,6 @@ function BeatClockCrow:clock_source_change(source)
   if source == 1 then
     self.externalmidi = false
     self.externalcrow = false
-    if self.playing then
-      self.metro:start()
-    end
     self.on_select_internal()
   elseif source == 2 then
     self.externalmidi = true
@@ -174,24 +172,30 @@ function BeatClockCrow:enable_midi()
   self.midi = true  
 end
 
-function BeatClockCrow:process_midi(data)
+function BeatClockCrow:process_midi(data, id)
   if self.midi then
-    status = data[1]
-    data1 = data[2]
-    data2 = data[3]
+    local status = data[1]
   
-    if self.externalmidi then 
+    if self.externalmidi then
       if status == 248 then
         self:tick(id)
-      elseif status == 250 then
-        self:reset(id)
-        self:start(id)
-      elseif status == 251 then
-        self:start(id)
+      elseif status == 250 or status == 251 then
+        if status == 250 then
+          self.step = self.steps_per_beat - 1
+          self.beat = self.beats_per_bar - 1
+        end
+        self.playing = true
+        self.current_ticks = self.ticks_per_step - 1
+        if self.send then
+          for out_id, device in pairs(midi.devices) do
+            if out_id ~= id then device:send({status}) end
+          end
+        end
+        self.on_start()
       elseif status == 252 then
         self:stop(id)
       end
-    end 
+    end
   end
 end
 
